@@ -139,16 +139,17 @@ Prompt yang dihasilkan menyuntikkan lapisan fakta objektif:
    - **RSI (14) Daily & Weekly:** Mengukur kejenuhan jual/beli (*oversold/overbought*) dari candle tertutup bebas *intraday repainting*.
    - **Bollinger Bands (20, 2) & %B:** Mengukur posisi statistik harga live terhadap pita atas dan pita bawah tertutup.
    - **ATR (14) Daily:** Volatilitas harian dalam nominal dan persentase harga untuk panduan jarak minimal (`>= 0.5x ATR`) penempatan jaring bawah (*limit order*).
-4. **Sentimen Pasar & Benchmark Makro:**
+4. **Sentimen Pasar, Benchmark Makro, & Kalibrasi Jendela Siklus (AQCW):**
    - Skor **Crypto Fear & Greed Index** (0–100).
    - **Performa Relatif 30 Hari vs BTC** (untuk altcoin) atau kinerja historis absolut (jika menganalisis BTC) melalui rantai fallback multi-bursa.
+   - **Adaptive Quantile-Calibrated Cycle Window (AQCW — DCL & WCL):** Kalibrasi non-parametrik jendela pemantauan **Daily Cycle Low (DCL)** dan **Weekly Cycle Low (WCL)** dari kuantil empiris bergulir (minimum *burn-in* 8 siklus, maksimal 20 siklus terakhir) berbasis `Closed-Candle Baseline` (`1000d / 500w` single-request), menampilkan pita **Primary `10th–90th`** (penentu fase `PRE-WINDOW` / `IN-WINDOW` / `OVERDUE`) dan **High-Confidence `5th–95th`**, lengkap dengan **Monday-start guard** untuk WCL serta **BTC Macro Cycle Benchmark** saat menganalisis altcoin (mode Hybrid dengan degradasi aman ke `N/A` untuk aset berriwayat pendek).
 5. **Mini Candle Snapshot:** Tabel mini 5 candle harian terakhir lengkap dengan status penutupan (`[CLOSED]` vs `[RUNNING / UNCLOSED]`), persentase perubahan harian, dan rasio volume terhadap rata-rata 20 hari tertutup.
 
 ---
 
 ## Guardrail Kuantitatif & Anti-Halusinasi LLM
 
-Untuk memastikan output LLM dapat langsung dieksekusi di pasar spot tanpa cacat logika, `spot-prompt` menerapkan lima mekanisme pengaman deterministik (lihat [ADR-0006](./docs/adr/0006-closed-candle-baseline-and-quant-guardrails.md)):
+Untuk memastikan output LLM dapat langsung dieksekusi di pasar spot tanpa cacat logika, `spot-prompt` menerapkan enam mekanisme pengaman deterministik (lihat [ADR-0006](./docs/adr/0006-closed-candle-baseline-and-quant-guardrails.md) & [ADR-0009](./docs/adr/0009-adaptive-quantile-cycle-low-timing.md)):
 
 1. **Pemisahan *Closed-Candle Baseline* vs *Live Price* (`1d` & `1w`):**
    - Harga terkini (`Current Price`) dan ekstrem 30 hari tetap membaca hingga detik ini (`iloc[-1]`), namun seluruh seri `200W SMA`, `200D SMA`, `50D EMA`, `RSI 14D/14W`, pita `Bollinger Bands`, `ATR-14`, `Volume Profile 90H`, dan rata-rata volume 20 hari dihitung murni dari candle yang **sudah tutup** (`iloc[:-1]`).
@@ -172,6 +173,8 @@ Untuk memastikan output LLM dapat langsung dieksekusi di pasar spot tanpa cacat 
    - Jarak antar-level *Limit Order* diwajibkan minimal `0.5x ATR`, dengan perlindungan **Minimum Notional Consolidation** (`>= 10.00 USDT` per titik eksekusi; otomatis mengurangi jumlah level jaring atau melebur alokasi bila budget terbatas).
 5. **Order Invalidation Protocol 3 Arah, Emergency Crash Contingency Plan, & Self-Check Aritmetika:**
    - Mencakup skenario **Invalidasi Atas (*Upside Runaway / Anti-Cash Drag*)**, **Invalidasi Bawah (*Bearish Structural Breakdown*)**, **Kedaluwarsa Siklus (*Cycle Expiry / Rollover*)**, serta **Emergency Crash Contingency Plan** (pemicu *Closed-Candle Baseline*, pembatalan jaring `Level 1`–`Level 2`, realokasi ke jangkar ekstrem `Q-VWAP -2σ`, `365D R-VWAP`, `200W SMA`, atau `-3.0x s/d -5.0x ATR-14`, dan kepatuhan *Minimum Notional Consolidation*), ditutup dengan daftar periksa (*Self-Check*) validasi matematis.
+6. **Cycle Timing Pacing Guardrail (AQCW — *"Time Alone Does Not Create a Low"*):**
+   - Fase jendela siklus AQCW (`PRE-WINDOW`, `IN-WINDOW`, `OVERDUE`) dan pita `5th–95th` dipakai semata-mata sebagai panduan *pacing* proporsi *Market Buy* vs *Limit Order*, tetap wajib tunduk pada bukti valuasi harga dan tidak pernah mengubah bobot rubrik `Skor Kelayakan Beli` (`40/35/25`).
 
 ---
 
@@ -330,6 +333,7 @@ Seluruh unit dan integration tests mencakup pengujian:
 - Normalisasi simbol lokal IDR dan sanitasi fleksibel format budget ribuan Rupiah.
 - Penanganan galat jaringan, status code discrimination, dan tunnel proxy.
 - Kalkulasi indikator teknikal murni (*closed-candle baseline* & 70% *Value Area*).
+- Kalibrasi jendela waktu siklus AQCW (DCL & WCL kausal bebas *lookahead*, *minimum spacing*, *burn-in* & *lookback cap* 20, *Monday-start guard*, serta *BTC Macro Cycle Benchmark*).
 - Modul orkestrasi `PromptPipeline` dan konsistensi file hasil render Dual-Currency.
 - Antarmuka Click CLI dan interaktif wizard.
 
