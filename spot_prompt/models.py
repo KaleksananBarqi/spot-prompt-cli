@@ -178,6 +178,36 @@ class ExecutionGuardrails:
 
 
 @dataclass
+class CycleWindowFacts:
+    """Fakta jendela pemantauan siklus terkalibrasi AQCW untuk satu timeframe (DCL atau WCL)."""
+    timeframe: str  # "DCL" atau "WCL"
+    unit: str  # "hari" atau "minggu"
+    available: bool = False
+    unavailable_reason: Optional[str] = None
+    completed_cycles: int = 0
+    lookback_cycles_used: int = 0
+    last_anchor_low_date: Optional[str] = None
+    last_anchor_conf_date: Optional[str] = None
+    current_age: Optional[int] = None
+    primary_start_offset: Optional[int] = None
+    primary_end_offset: Optional[int] = None
+    primary_start_date: Optional[str] = None
+    primary_end_date: Optional[str] = None
+    high_conf_start_offset: Optional[int] = None
+    high_conf_end_offset: Optional[int] = None
+    high_conf_start_date: Optional[str] = None
+    high_conf_end_date: Optional[str] = None
+    phase: Optional[str] = None  # "PRE-WINDOW", "IN-WINDOW", atau "OVERDUE"
+
+
+@dataclass
+class CycleTimingFacts:
+    """Kumpulan fakta kalibrasi jendela siklus DCL dan WCL untuk satu aset."""
+    dcl: CycleWindowFacts
+    wcl: CycleWindowFacts
+
+
+@dataclass
 class IndicatorFacts:
     """Fakta objektif indikator teknikal dan konteks pasar makro."""
     symbol: str
@@ -230,6 +260,10 @@ class IndicatorFacts:
 
     # Guardrail Kuantitatif Terkomputasi
     guardrails: Optional[ExecutionGuardrails] = None
+
+    # Kalibrasi Jendela Waktu Siklus (AQCW: DCL & WCL)
+    cycle_timing: Optional[CycleTimingFacts] = None
+    btc_macro_cycle_timing: Optional[CycleTimingFacts] = None
 
 
 @dataclass

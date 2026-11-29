@@ -73,6 +73,8 @@ class MarketContext:
     perf_vs_btc_30d: Optional[float] = None
     btc_perf_30d: Optional[float] = None
     btc_perf_90d: Optional[float] = None
+    df_btc_daily: Optional[pd.DataFrame] = None
+    df_btc_weekly: Optional[pd.DataFrame] = None
 
 
 def create_default_session(proxy: Optional[str] = None) -> requests.Session:
@@ -239,8 +241,8 @@ class MarketDataClient:
     def fetch_market_klines(
         self,
         symbol: str,
-        daily_limit: int = 500,
-        weekly_limit: int = 300,
+        daily_limit: int = 1000,
+        weekly_limit: int = 500,
         notify_fallback: bool = True,
     ) -> Tuple[pd.DataFrame, pd.DataFrame, str]:
         """Mengambil klines 1d & 1w dengan fallback chain otomatis dan domain short-circuit."""
@@ -376,6 +378,28 @@ class MarketDataClient:
         except Exception:
             return None, None
 
+    @staticmethod
+    def _compute_btc_performance(df_btc: pd.DataFrame) -> Tuple[Optional[float], Optional[float]]:
+        """Menghitung persentase kinerja harga BTC 30 hari dan 90 hari dari DataFrame harian."""
+        if len(df_btc) < 30:
+            return None, None
+
+        current_close = df_btc["close"].iloc[-1]
+        close_30d_ago = df_btc["close"].iloc[-30]
+        perf_30d = (
+            float(((current_close - close_30d_ago) / close_30d_ago) * 100.0)
+            if close_30d_ago > 0
+            else None
+        )
+
+        perf_90d = None
+        if len(df_btc) >= 90:
+            close_90d_ago = df_btc["close"].iloc[-90]
+            if close_90d_ago > 0:
+                perf_90d = float(((current_close - close_90d_ago) / close_90d_ago) * 100.0)
+
+        return perf_30d, perf_90d
+
     def fetch_btc_performance(self, notify_fallback: bool = True) -> Tuple[Optional[float], Optional[float]]:
         """Mengambil kinerja persentase harga Bitcoin dalam 30 dan 90 hari terakhir."""
         try:
@@ -385,19 +409,7 @@ class MarketDataClient:
                 weekly_limit=10,
                 notify_fallback=notify_fallback,
             )
-            if len(df_btc) < 30:
-                return None, None
-
-            current_close = df_btc["close"].iloc[-1]
-            close_30d_ago = df_btc["close"].iloc[-30]
-            perf_30d = ((current_close - close_30d_ago) / close_30d_ago) * 100.0
-
-            perf_90d = None
-            if len(df_btc) >= 90:
-                close_90d_ago = df_btc["close"].iloc[-90]
-                perf_90d = ((current_close - close_90d_ago) / close_90d_ago) * 100.0
-
-            return float(perf_30d), float(perf_90d) if perf_90d is not None else None
+            return self._compute_btc_performance(df_btc)
         except Exception:
             return None, None
 
@@ -405,6 +417,7 @@ class MarketDataClient:
         self,
         symbol: str,
         df_symbol_daily: pd.DataFrame,
+        df_btc_daily: Optional[pd.DataFrame] = None,
     ) -> Optional[float]:
         """Menghitung performa relatif koin terhadap BTC selama 30 hari terakhir."""
         if is_btc_symbol(symbol):
@@ -429,14 +442,16 @@ class MarketDataClient:
         except Exception:
             pass
 
-        # Opsi 2: Rasio sintetis terhadap BTCUSDT (tekan log fallback sekunder agar tidak membingungkan user)
+        # Opsi 2: Rasio sintetis terhadap BTCUSDT (manfaatkan df_btc_daily bila sudah tersedia)
         try:
-            df_btc, _, _ = self.fetch_market_klines(
-                "BTCUSDT",
-                daily_limit=35,
-                weekly_limit=10,
-                notify_fallback=False,
-            )
+            df_btc = df_btc_daily
+            if df_btc is None:
+                df_btc, _, _ = self.fetch_market_klines(
+                    "BTCUSDT",
+                    daily_limit=35,
+                    weekly_limit=10,
+                    notify_fallback=False,
+                )
             if len(df_btc) >= 30 and len(df_symbol_daily) >= 30:
                 coin_now = df_symbol_daily["close"].iloc[-1]
                 coin_30d = df_symbol_daily["close"].iloc[-30]
@@ -495,12 +510,29 @@ class MarketDataClient:
 
         perf_vs_btc = None
         btc_30d, btc_90d = None, None
+        df_btc_daily: Optional[pd.DataFrame] = None
+        df_btc_weekly: Optional[pd.DataFrame] = None
 
         if is_btc_symbol(symbol):
-            # Penarikan BTC utama baru saja berjalan sehingga fallback tidak perlu dilaporkan ulang
-            btc_30d, btc_90d = self.fetch_btc_performance(notify_fallback=False)
+            # Hitung kinerja BTC langsung dari df_daily utama tanpa memicu penarikan ganda
+            btc_30d, btc_90d = self._compute_btc_performance(df_daily)
         else:
-            perf_vs_btc = self.fetch_relative_performance_vs_btc(symbol, df_daily)
+            # Mode Hybrid: tarik data makro BTC untuk BTC Macro Cycle Benchmark (degradasi aman jika gagal)
+            try:
+                df_btc_daily, df_btc_weekly, _ = self.fetch_market_klines(
+                    "BTCUSDT",
+                    daily_limit=1000,
+                    weekly_limit=500,
+                    notify_fallback=False,
+                )
+            except Exception:
+                df_btc_daily, df_btc_weekly = None, None
+
+            perf_vs_btc = self.fetch_relative_performance_vs_btc(
+                symbol,
+                df_daily,
+                df_btc_daily=df_btc_daily,
+            )
 
         return MarketContext(
             symbol=symbol,
@@ -512,5 +544,7 @@ class MarketDataClient:
             perf_vs_btc_30d=perf_vs_btc,
             btc_perf_30d=btc_30d,
             btc_perf_90d=btc_90d,
+            df_btc_daily=df_btc_daily,
+            df_btc_weekly=df_btc_weekly,
         )
 

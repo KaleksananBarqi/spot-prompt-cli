@@ -205,8 +205,8 @@ def test_pipeline_q_vwap_deterministic_usdt_and_zero_extra_http_calls():
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False),
     )
 
-    # Pastikan tidak ada request HTTP tambahan untuk VWAP (hanya 5 panggilan standar: 1d, 1w, fng, 1d BTC pair, 1w BTC pair)
-    assert mock_session.get.call_count == 5
+    # Pastikan tidak ada request HTTP tambahan untuk VWAP (7 panggilan standar altcoin: 1d, 1w, fng, 1d/1w BTC Macro Benchmark, 1d/1w BTC pair)
+    assert mock_session.get.call_count == 7
     intervals = [call.kwargs.get("params", {}).get("interval") for call in mock_session.get.call_args_list if "klines" in call.args[0]]
     assert set(intervals) == {"1d", "1w"}
 
@@ -307,7 +307,7 @@ def test_pipeline_vwap_graceful_degradation_young_coin_empty_quarter_and_zero_vo
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False),
     )
 
-    assert session_young.get.call_count == 5
+    assert session_young.get.call_count == 7
     assert res_young.facts.vwap.r_vwap_365d is None
     assert res_young.facts.vwap.r_vwap_365d_available is False
     assert res_young.facts.vwap.available_closed_days == 299
@@ -392,8 +392,8 @@ def test_pipeline_vwap_idr_dual_currency_and_young_coin_rule():
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False),
     )
 
-    # 6 panggilan HTTP: 1d, 1w, fng, 1d SOLBTC, 1w SOLBTC, dan Indodax FX rate
-    assert session_idr.get.call_count == 6
+    # 8 panggilan HTTP: 1d, 1w, fng, 1d/1w BTC Macro Benchmark, 1d/1w SOLBTC, dan Indodax FX rate
+    assert session_idr.get.call_count == 8
     prompt = result.rendered_prompt
     assert "SOL/IDR" in prompt
     assert "Q-VWAP +2σ: Rp 3.840.000 (~$240.00 USDT) [>= HARGA TERKINI -> RESISTANCE / DILARANG JADI LIMIT BUY]" in prompt
@@ -721,7 +721,7 @@ def test_pipeline_emergency_crash_contingency_usdt_with_macro_anchors_and_closed
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False, snapshot_time=fixed_utc),
     )
 
-    assert mock_session.get.call_count == 5
+    assert mock_session.get.call_count == 7
     prompt = result.rendered_prompt
 
     assert "Order Invalidation & Re-anchoring Protocol" in prompt
@@ -788,7 +788,7 @@ def test_pipeline_emergency_crash_contingency_usdt_small_budget_and_young_coin()
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False, snapshot_time=fixed_utc),
     )
 
-    assert mock_session.get.call_count == 5
+    assert mock_session.get.call_count == 7
     prompt = result.rendered_prompt
     invalidation_section = prompt.split("Order Invalidation & Re-anchoring Protocol", maxsplit=1)[1]
     contingency_section = invalidation_section.split("Self-Check Validasi Kuantitatif", maxsplit=1)[0]
@@ -823,7 +823,7 @@ def test_pipeline_emergency_crash_contingency_idr_sufficient_and_small_budget():
         options=PipelineOptions(save_to_disk=False, copy_clipboard=False, snapshot_time=fixed_utc),
     )
 
-    assert session_ok.get.call_count == 6
+    assert session_ok.get.call_count == 8
     prompt_ok = res_ok.rendered_prompt
     inval_ok = prompt_ok.split("Order Invalidation & Re-anchoring Protocol", maxsplit=1)[1]
     cont_ok = inval_ok.split("Self-Check Validasi Kuantitatif", maxsplit=1)[0]

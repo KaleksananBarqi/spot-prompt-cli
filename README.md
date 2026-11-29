@@ -60,6 +60,7 @@ Banyak investor kripto melakukan **DCA Buta (Blind DCA)**—membeli di tanggal t
 │ • 4-Exchange Fallback Chain   │ │ • SMA 200W/200D & EMA 50D     │
 │ • Domain Short-Circuit        │ │ • 90D Volume Profile (VA/POC) │
 │ • F&G and BTC Benchmark       │ │ • RSI 14D/14W, BB %B, ATR 14  │
+│ • 1000D/500W Single-Request   │ │ • AQCW Cycle Timing (DCL/WCL) │
 └───────────────────────────────┘ └───────────────────────────────┘
 ```
 
@@ -331,6 +332,16 @@ Seluruh unit dan integration tests mencakup pengujian:
 - Kalkulasi indikator teknikal murni (*closed-candle baseline* & 70% *Value Area*).
 - Modul orkestrasi `PromptPipeline` dan konsistensi file hasil render Dual-Currency.
 - Antarmuka Click CLI dan interaktif wizard.
+
+---
+
+## Referensi & Kredit Akademis
+
+Fitur **Adaptive Quantile-Calibrated Cycle Window (AQCW)** untuk kalibrasi jendela pemantauan **Daily Cycle Low (DCL)** dan **Weekly Cycle Low (WCL)** di `spot-prompt` mengadaptasi metodologi dari publikasi ilmiah berikut:
+
+- **Muhammad Faiz & Sonia Vernanda (2026)**, *"Adaptive Quantile Calibration of Daily and Weekly Cycle-Low Forecasts in Bitcoin, S&P 500 Futures, and Gold"*, *Enigma in Economics*, DOI: `10.61996/economy.v4i1.131` — [https://enigma.or.id/index.php/economy/article/view/131](https://enigma.or.id/index.php/economy/article/view/131)
+
+Seluruh keputusan adaptasi arsitektur dan *trade-off* implementasi terdokumentasi di [ADR-0009](./docs/adr/0009-adaptive-quantile-cycle-low-timing.md).
 
 ---
 

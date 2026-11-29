@@ -139,3 +139,23 @@ _Avoid_: Zero-gap limit buy, overlapping market and L1 entry, front-heavy cluste
 **Emergency Crash Contingency Plan**:
 Sub-protokol darurat di dalam *Order Invalidation Protocol* untuk merespons penurunan harga sangat deras akibat berita negatif atau *macro shock*, mencakup pemicu berbasis *Closed-Candle Baseline* (seperti penutupan di bawah `Q-VWAP -2σ` atau tembus support makro dengan lonjakan volume candle `[CLOSED] > 1.5x`), pembatalan jaring *Limit Order* atas (`Level 1`–`Level 2`) yang belum terisi, serta realokasi sisa modal ke jangkar tangkap ekstrem (`365D R-VWAP`, `200W SMA`, atau proyeksi `-3.0x s/d -5.0x ATR-14`) sambil tetap menegakkan *Minimum Notional Consolidation* (`10.00 USDT` atau *Local Minimum Notional* `Rp 10.000`).
 _Avoid_: Panic market sell, blind dip buying, unclosed-candle crash trigger, dust emergency split
+
+**Daily Cycle Low (DCL)**:
+Titik terendah signifikan pada deret candle harian tertutup yang telah terkonfirmasi secara kausal oleh bukti pemulihan harga dan berfungsi sebagai jangkar awal suatu siklus harian.
+_Avoid_: Bottom prediction, intraday low, half-cycle low
+
+**Weekly Cycle Low (WCL)**:
+Titik terendah orde lebih tinggi pada deret candle mingguan tertutup (berbasis pekan mulai Senin) yang telah terkonfirmasi secara kausal dan menandai jangkar siklus makro mingguan.
+_Avoid_: Weekly dip, macro bottom signal, arbitrary weekly swing
+
+**Adaptive Quantile-Calibrated Cycle Window (AQCW)**:
+Rentang jendela pemantauan waktu kemunculan siklus berikutnya (DCL atau WCL) yang dikalibrasi secara non-parametrik dari kuantil empiris bergulir siklus-siklus selesai sebelumnya, dengan batas bawah berbasis durasi *low-to-low* dan batas atas berbasis durasi *prior-low-to-next-confirmation* untuk menyerap jeda konfirmasi.
+_Avoid_: Fixed cycle clock, exact bottom date forecast, ML timing signal
+
+**Cycle Monitoring Phase**:
+Status posisi waktu candle tertutup terkini terhadap jendela primer AQCW (`10th–90th`), yang terbagi menjadi `PRE-WINDOW` (sebelum jendela dibuka), `IN-WINDOW` (di dalam rentang pemantauan aktif), dan `OVERDUE` (melewati batas atas jendela tanpa konfirmasi siklus baru).
+_Avoid_: Buy phase, cycle signal, bottom alert
+
+**BTC Macro Cycle Benchmark**:
+Acuan jendela siklus DCL dan WCL milik Bitcoin yang disertakan sebagai konteks pemantauan waktu makro saat menganalisis altcoin, terutama untuk aset berriwayat pendek yang belum memenuhi batas minimum siklus AQCW.
+_Avoid_: Altcoin cycle copy, BTC dominance timing

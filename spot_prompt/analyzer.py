@@ -1,6 +1,7 @@
 """Modul analisis fakta indikator teknikal deterministik (Raw Facts Layer)."""
 
-from typing import List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
@@ -22,6 +23,8 @@ from spot_prompt.config import (
 from spot_prompt.data_client import MarketContext
 from spot_prompt.models import (
     BollingerBands,
+    CycleTimingFacts,
+    CycleWindowFacts,
     ExecutionGuardrails,
     IndicatorFacts,
     MiniCandle,
@@ -30,6 +33,47 @@ from spot_prompt.models import (
     VWAPFacts,
 )
 from spot_prompt.normalizer import is_btc_symbol
+
+# Konstanta Kalibrasi Jendela Siklus AQCW (Faiz & Vernanda, 2026 — ADR-0009)
+AQCW_MIN_CYCLES = 8
+AQCW_MAX_LOOKBACK = 20
+
+
+@dataclass(frozen=True)
+class _AQCWParams:
+    """Bundel parameter deterministik detektor siklus AQCW untuk satu timeframe."""
+    timeframe: str
+    unit: str
+    unit_days: int
+    left_bars: int
+    right_bars: int
+    confirm_horizon: int
+    min_spacing_units: int
+    sma_window: int
+
+
+_AQCW_PARAMS_MAP: Dict[str, _AQCWParams] = {
+    "DCL": _AQCWParams(
+        timeframe="DCL",
+        unit="hari",
+        unit_days=1,
+        left_bars=3,
+        right_bars=3,
+        confirm_horizon=10,
+        min_spacing_units=25,
+        sma_window=10,
+    ),
+    "WCL": _AQCWParams(
+        timeframe="WCL",
+        unit="minggu",
+        unit_days=7,
+        left_bars=1,
+        right_bars=1,
+        confirm_horizon=4,
+        min_spacing_units=12,
+        sma_window=10,
+    ),
+}
 
 
 def _calculate_sma(series: pd.Series, window: int) -> pd.Series:
@@ -372,6 +416,181 @@ def resolve_execution_guardrails(facts: IndicatorFacts) -> ExecutionGuardrails:
     )
 
 
+def _is_monday_start_weekly(df_weekly_closed: pd.DataFrame) -> bool:
+    """Memverifikasi apakah seluruh candle mingguan tertutup berawal di hari Senin UTC."""
+    if len(df_weekly_closed) == 0 or "timestamp" not in df_weekly_closed.columns:
+        return False
+    timestamps = pd.to_datetime(df_weekly_closed["timestamp"], unit="ms", utc=True)
+    return bool((timestamps.dt.day_of_week == 0).all())
+
+
+def _detect_confirmed_cycles(
+    df_closed: pd.DataFrame,
+    params: _AQCWParams,
+) -> List[Tuple[pd.Timestamp, pd.Timestamp]]:
+    """Mendeteksi pasangan (tanggal low, tanggal konfirmasi kausal) untuk siklus DCL/WCL."""
+    n = len(df_closed)
+    if n < params.left_bars + params.right_bars + 2 or "timestamp" not in df_closed.columns:
+        return []
+
+    ordered = df_closed.sort_values("timestamp").reset_index(drop=True)
+    dates = pd.to_datetime(ordered["timestamp"], unit="ms", utc=True)
+    lows = ordered["low"].astype(float).to_numpy()
+    highs = ordered["high"].astype(float).to_numpy()
+    closes = ordered["close"].astype(float).to_numpy()
+    sma = pd.Series(closes).rolling(window=params.sma_window).mean().to_numpy()
+
+    confirmed_cycles: List[Tuple[pd.Timestamp, pd.Timestamp]] = []
+    last_low_dt: Optional[pd.Timestamp] = None
+    unit_seconds = 86400.0 * params.unit_days
+
+    # Hanya evaluasi hingga n - right_bars - 1 agar bebas lookahead (kausal penuh)
+    for i in range(params.left_bars, n - params.right_bars):
+        window_lows = lows[i - params.left_bars : i + params.right_bars + 1]
+        min_low = float(np.min(window_lows))
+        max_low = float(np.max(window_lows))
+        # Tolak plateau datar; kandidat harus minimum lokal sekaligus lebih rendah dari puncak neighborhood
+        if lows[i] > min_low or lows[i] >= max_low:
+            continue
+
+        cand_dt = dates.iloc[i]
+        if last_low_dt is not None:
+            elapsed_units = (cand_dt - last_low_dt).total_seconds() / unit_seconds
+            if elapsed_units < params.min_spacing_units:
+                continue
+
+        short_high = float(np.max(highs[i - params.left_bars : i]))
+        recog_idx = i + params.right_bars
+        max_conf_idx = min(n - 1, i + params.confirm_horizon)
+
+        conf_idx: Optional[int] = None
+        # Evaluasi konfirmasi mulai dari recog_idx agar bukti pemulihan benar-benar valid saat kausal dikenali
+        for j in range(recog_idx, max_conf_idx + 1):
+            cond_sma = (not np.isnan(sma[j])) and (closes[j] > sma[j])
+            cond_short_high = closes[j] > short_high
+            cond_two_higher = (
+                j >= i + 2
+                and closes[j] > closes[j - 1]
+                and closes[j - 1] > closes[j - 2]
+            )
+            if cond_sma or cond_short_high or cond_two_higher:
+                conf_idx = j
+                break
+
+        if conf_idx is not None:
+            confirmed_cycles.append((cand_dt, dates.iloc[conf_idx]))
+            last_low_dt = cand_dt
+
+    return confirmed_cycles
+
+
+def calculate_aqcw_window(df_closed: pd.DataFrame, timeframe: str) -> CycleWindowFacts:
+    """Menghitung jendela kalibrasi kuantil adaptif (AQCW) untuk DCL atau WCL."""
+    tf = timeframe.upper()
+    params = _AQCW_PARAMS_MAP.get(tf)
+    if params is None:
+        raise ValueError(f"Timeframe AQCW tidak dikenal: {timeframe}")
+
+    if len(df_closed) == 0 or "timestamp" not in df_closed.columns:
+        return CycleWindowFacts(
+            timeframe=params.timeframe,
+            unit=params.unit,
+            available=False,
+            unavailable_reason="Data candle tertutup tidak tersedia",
+        )
+
+    if params.timeframe == "WCL" and not _is_monday_start_weekly(df_closed):
+        return CycleWindowFacts(
+            timeframe=params.timeframe,
+            unit=params.unit,
+            available=False,
+            unavailable_reason="non-Monday weekly alignment",
+        )
+
+    cycles = _detect_confirmed_cycles(df_closed=df_closed, params=params)
+
+    completed_count = max(0, len(cycles) - 1)
+    last_low_str = cycles[-1][0].strftime("%Y-%m-%d") if cycles else None
+    last_conf_str = cycles[-1][1].strftime("%Y-%m-%d") if cycles else None
+
+    if completed_count < AQCW_MIN_CYCLES:
+        return CycleWindowFacts(
+            timeframe=params.timeframe,
+            unit=params.unit,
+            available=False,
+            unavailable_reason=(
+                f"Baru {completed_count} dari minimal {AQCW_MIN_CYCLES} siklus selesai"
+            ),
+            completed_cycles=completed_count,
+            last_anchor_low_date=last_low_str,
+            last_anchor_conf_date=last_conf_str,
+        )
+
+    unit_seconds = 86400.0 * params.unit_days
+    low_to_low: List[float] = []
+    low_to_conf: List[float] = []
+    for idx in range(1, len(cycles)):
+        prev_low_dt = cycles[idx - 1][0]
+        curr_low_dt, curr_conf_dt = cycles[idx]
+        low_to_low.append((curr_low_dt - prev_low_dt).total_seconds() / unit_seconds)
+        low_to_conf.append((curr_conf_dt - prev_low_dt).total_seconds() / unit_seconds)
+
+    l_hist = np.array(low_to_low[-AQCW_MAX_LOOKBACK:], dtype=float)
+    c_hist = np.array(low_to_conf[-AQCW_MAX_LOOKBACK:], dtype=float)
+
+    p10 = int(np.floor(float(np.quantile(l_hist, 0.10, method="linear"))))
+    p90 = int(np.ceil(float(np.quantile(c_hist, 0.90, method="linear"))))
+    p05 = int(np.floor(float(np.quantile(l_hist, 0.05, method="linear"))))
+    p95 = int(np.ceil(float(np.quantile(c_hist, 0.95, method="linear"))))
+
+    last_low_dt, _ = cycles[-1]
+    latest_closed_dt = pd.to_datetime(df_closed["timestamp"].max(), unit="ms", utc=True)
+    current_age = int(max(0, (latest_closed_dt - last_low_dt).total_seconds() // unit_seconds))
+
+    primary_start_dt = last_low_dt + pd.Timedelta(days=p10 * params.unit_days)
+    primary_end_dt = last_low_dt + pd.Timedelta(days=p90 * params.unit_days)
+    high_conf_start_dt = last_low_dt + pd.Timedelta(days=p05 * params.unit_days)
+    high_conf_end_dt = last_low_dt + pd.Timedelta(days=p95 * params.unit_days)
+
+    if latest_closed_dt < primary_start_dt:
+        phase = "PRE-WINDOW"
+    elif latest_closed_dt <= primary_end_dt:
+        phase = "IN-WINDOW"
+    else:
+        phase = "OVERDUE"
+
+    return CycleWindowFacts(
+        timeframe=params.timeframe,
+        unit=params.unit,
+        available=True,
+        completed_cycles=completed_count,
+        lookback_cycles_used=len(l_hist),
+        last_anchor_low_date=last_low_str,
+        last_anchor_conf_date=last_conf_str,
+        current_age=current_age,
+        primary_start_offset=p10,
+        primary_end_offset=p90,
+        primary_start_date=primary_start_dt.strftime("%Y-%m-%d"),
+        primary_end_date=primary_end_dt.strftime("%Y-%m-%d"),
+        high_conf_start_offset=p05,
+        high_conf_end_offset=p95,
+        high_conf_start_date=high_conf_start_dt.strftime("%Y-%m-%d"),
+        high_conf_end_date=high_conf_end_dt.strftime("%Y-%m-%d"),
+        phase=phase,
+    )
+
+
+def calculate_cycle_timing(
+    df_daily_closed: pd.DataFrame,
+    df_weekly_closed: pd.DataFrame,
+) -> CycleTimingFacts:
+    """Menghitung pasangan kalibrasi AQCW DCL dan WCL dari Closed-Candle Baseline."""
+    return CycleTimingFacts(
+        dcl=calculate_aqcw_window(df_daily_closed, "DCL"),
+        wcl=calculate_aqcw_window(df_weekly_closed, "WCL"),
+    )
+
+
 class RawFactsAnalyzer:
     """Modul mendalam untuk ekstraksi fakta kuantitatif valuasi dan momentum Spot DCA."""
 
@@ -398,6 +617,8 @@ class RawFactsAnalyzer:
             fx_rate=fx_rate,
             min_notional=min_notional,
             display_symbol=display_symbol or context.symbol,
+            df_btc_daily=context.df_btc_daily,
+            df_btc_weekly=context.df_btc_weekly,
         )
 
     @classmethod
@@ -415,6 +636,8 @@ class RawFactsAnalyzer:
         fx_rate: Optional[float] = None,
         min_notional: Optional[float] = None,
         display_symbol: Optional[str] = None,
+        df_btc_daily: Optional[pd.DataFrame] = None,
+        df_btc_weekly: Optional[pd.DataFrame] = None,
     ) -> IndicatorFacts:
         """Mengagregasikan fakta teknikal dengan pemisahan Closed-Candle Baseline vs Live Price."""
         current_price = float(df_daily["close"].iloc[-1])
@@ -486,8 +709,26 @@ class RawFactsAnalyzer:
         # 7. Snapshot 5 Candle Harian Terakhir
         mini_candles = _calculate_mini_candles(df_daily, count=5)
 
+        # 8. Kalibrasi Jendela Waktu Siklus AQCW (DCL & WCL) berbasis Closed-Candle Baseline
+        cycle_timing = calculate_cycle_timing(df_daily_closed, df_weekly_closed)
+
         fg_score, fg_text = fear_greed
         is_btc = is_btc_symbol(symbol)
+
+        btc_macro_cycle_timing: Optional[CycleTimingFacts] = None
+        if not is_btc and (df_btc_daily is not None or df_btc_weekly is not None):
+            btc_daily_closed = (
+                df_btc_daily.iloc[:-1].copy()
+                if df_btc_daily is not None and len(df_btc_daily) > 1
+                else (df_btc_daily.copy() if df_btc_daily is not None else pd.DataFrame())
+            )
+            btc_weekly_closed = (
+                df_btc_weekly.iloc[:-1].copy()
+                if df_btc_weekly is not None and len(df_btc_weekly) > 1
+                else (df_btc_weekly.copy() if df_btc_weekly is not None else pd.DataFrame())
+            )
+            btc_macro_cycle_timing = calculate_cycle_timing(btc_daily_closed, btc_weekly_closed)
+
         resolved_min_notional = min_notional if min_notional is not None else (
             MIN_NOTIONAL_IDR if currency.upper() == "IDR" else MIN_NOTIONAL_USDT
         )
@@ -518,6 +759,8 @@ class RawFactsAnalyzer:
             is_btc=is_btc,
             source_exchange=source_exchange,
             recent_candles=mini_candles,
+            cycle_timing=cycle_timing,
+            btc_macro_cycle_timing=btc_macro_cycle_timing,
             currency=currency.upper(),
             fx_rate=fx_rate,
             min_notional=resolved_min_notional,

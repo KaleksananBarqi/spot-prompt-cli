@@ -67,8 +67,8 @@ def fetch_gateio_klines(
 
 def fetch_market_klines_with_fallback(
     symbol: str,
-    daily_limit: int = 500,
-    weekly_limit: int = 300,
+    daily_limit: int = 1000,
+    weekly_limit: int = 500,
     session: Optional[requests.Session] = None,
     on_fallback: Optional[Callable[..., None]] = None,
     unreachable_domains: Optional[Set[str]] = None,

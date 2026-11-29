@@ -1,6 +1,17 @@
 {% macro price_role_tag(level, current) -%}
 {% if level is not none and level < current %}[DI BAWAH HARGA -> KANDIDAT SUPPORT]{% else %}[>= HARGA TERKINI -> RESISTANCE / DILARANG JADI LIMIT BUY]{% endif %}
 {%- endmacro %}
+{% macro render_cycle_window(cw) -%}
+{% if cw and cw.available %}
+  * {{ cw.timeframe }} ({{ cw.lookback_cycles_used }} dari {{ cw.completed_cycles }} siklus selesai): Anchor Low {{ cw.last_anchor_low_date }} (Konfirmasi {{ cw.last_anchor_conf_date }}) | Umur Siklus: {{ cw.current_age }} {{ cw.unit }} | Fase: [{{ cw.phase }}]
+    - Jendela Primer (10th–90th): {{ cw.primary_start_date }} s/d {{ cw.primary_end_date }} (+{{ cw.primary_start_offset }} s/d +{{ cw.primary_end_offset }} {{ cw.unit }})
+    - Jendela High-Confidence (5th–95th): {{ cw.high_conf_start_date }} s/d {{ cw.high_conf_end_date }} (+{{ cw.high_conf_start_offset }} s/d +{{ cw.high_conf_end_offset }} {{ cw.unit }})
+{% elif cw %}
+  * {{ cw.timeframe }}: N/A ({{ cw.unavailable_reason or 'Riwayat siklus belum mencukupi' }})
+{% else %}
+  * Data siklus tidak tersedia
+{% endif %}
+{%- endmacro %}
 Role: Kamu adalah Quantitative Crypto Spot Analyst & Portfolio Manager yang berspesialisasi dalam strategi akumulasi jangka panjang (Smart DCA / Spot Accumulation).
 Tugas: Evaluasi metrik objektif dari koin berikut untuk merumuskan rencana eksekusi DCA bulanan yang presisi, bebas bias, dan mematuhi batas kuantitatif bursa.
 
@@ -127,6 +138,23 @@ INFORMASI EKSEKUSI & PROFIL RISIKO
     {% endif %}
   {% endif %}
 {% endif %}
+- Adaptive Quantile-Calibrated Cycle Window (AQCW — Closed-Candle Baseline):
+{% if facts.cycle_timing %}
+{{ render_cycle_window(facts.cycle_timing.dcl) }}
+{{ render_cycle_window(facts.cycle_timing.wcl) }}
+{% else %}
+  * DCL: N/A (Data siklus belum dihitung)
+  * WCL: N/A (Data siklus belum dihitung)
+{% endif %}
+{% if not facts.is_btc %}
+- BTC Macro Cycle Benchmark (AQCW — Acuan Siklus Induk Bitcoin):
+{% if facts.btc_macro_cycle_timing %}
+{{ render_cycle_window(facts.btc_macro_cycle_timing.dcl) }}
+{{ render_cycle_window(facts.btc_macro_cycle_timing.wcl) }}
+{% else %}
+  * DCL & WCL BTC: N/A (Data benchmark makro BTC tidak tersedia)
+{% endif %}
+{% endif %}
 
 ================================================================================
 [LAPISAN FAKTA 5: SNAPSHOT 5 CANDLE HARIAN TERAKHIR]
@@ -179,6 +207,9 @@ ATURAN LOGIKA KUANTITATIF (WAJIB DIPATUHI SEBELUM MENYUSUN OUTPUT):
 7. EMERGENCY CRASH CONTINGENCY PLAN (KONTINGENSI PENURUNAN DERAS / MACRO SHOCK):
    - Di luar invalidasi tiga arah umum, wajib susun skenario **Emergency Crash Contingency Plan** berbasis `Closed-Candle Baseline`: pemicu eskalasi hanya sah dari candle `[CLOSED]` (misal Daily Close `[CLOSED]` di bawah `Q-VWAP -2σ` atau tembus support siklus utama dengan lonjakan volume candle `[CLOSED] > 1.5x`); DILARANG memakai candle `[RUNNING / UNCLOSED]` (*Running Candle*) sebagai konfirmasi breakdown atau validitas volume.
    - Saat pemicu darurat aktif, batalkan order jaring atas (`Level 1` - `Level 2`) yang belum terisi dan realokasikan sisa modal ke level tangkap ekstrem `< {{ facts.current_price|price_with_unit(facts.fx_rate, facts.currency) }}` (`Q-VWAP -2σ` bila masih `< Harga Terkini`, `365D R-VWAP`, `200W SMA`, atau proyeksi `-3.0x s/d -5.0x ATR-14`) sambil tetap menegakkan **Minimum Notional Consolidation**{% if config.budget %} (`>= {{ facts.min_notional|currency_amount(facts.currency) }}` per titik order{% if facts.currency|upper == 'IDR' %} sesuai `Local Minimum Notional` Indodax Rp 10.000 / toleransi Tokocrypto Rp 20.000{% endif %}){% endif %}.
+8. CYCLE TIMING PACING GUARDRAIL (AQCW — "TIME ALONE DOES NOT CREATE A LOW"):
+   - Gunakan `Cycle Monitoring Phase` dari jendela Primer `10th–90th` (`PRE-WINDOW`, `IN-WINDOW`, `OVERDUE`) serta pita `High-Confidence 5th–95th` (khususnya untuk profil `CONSERVATIVE`) hanya sebagai panduan *pacing* alokasi Market Buy vs Limit Order — misal lebih disiplin menahan porsi Market Buy saat `PRE-WINDOW` + valuasi mahal, atau memanfaatkan konfluensi saat `IN-WINDOW` + valuasi diskon.
+   - PRINSIP KERAS: Waktu saja tidak menciptakan dasar harga (*"time alone does not create a low"*). DILARANG memicu keputusan beli hanya karena status `IN-WINDOW` atau `OVERDUE` tanpa dukungan bukti valuasi harga (`200W SMA`, `Q-VWAP`, `POC`, `Bollinger %B`, `ATR-14`), dan DILARANG mengubah bobot rubrik `Skor Kelayakan Beli` (`40/35/25`).
 
 ================================================================================
 INSTRUKSI OUTPUT (WAJIB DIIKUTI SECARA RIGID):
