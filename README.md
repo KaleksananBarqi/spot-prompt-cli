@@ -284,9 +284,25 @@ spot-prompt -s ETH --budget 250 --stdout
 
 # Lingkungan headless / Google Colab (tanpa clipboard + cetak ke stdout)
 spot-prompt -s SOL -b 300 --no-clipboard --stdout
+
+# AQCW Timing Radar multi-koin untuk cek jadwal menabung tiap aset
+spot-prompt -t BTC,ETH,SOL,SUI
+
+# Shortcut Radar menggunakan watchlist SPOT_PROMPT_WATCHLIST di .env (default: BTC,ETH,SOL)
+spot-prompt --radar
 ```
 
-### 3. Pilihan Flag Lengkap
+### 3. AQCW Timing Advisor & Multi-Coin Radar
+`spot-prompt` menyediakan **AQCW Cycle-Low Timing Advisor** di terminal/wizard (menampilkan status `[IDEAL]` / `[INFO]` / `[SOFT WARNING]` dan hitung mundur hari menuju jendela DCL/WCL berikutnya) serta **Multi-Coin Timing Radar** untuk memindai daftar koin tabungan Anda sekaligus:
+
+- **Mode Radar Ad-Hoc (`-t` / `--timing`):** `spot-prompt -t BTC,ETH,SOL,SUI`
+- **Watchlist Otomatis via `.env` (`--radar`):** Tambahkan baris berikut pada file `.env` Anda:
+  ```env
+  SPOT_PROMPT_WATCHLIST=BTC,ETH,SOL,SUI
+  ```
+  Lalu jalankan `spot-prompt --radar` (jika `.env` tidak diset, default bawaan adalah `BTC,ETH,SOL`). Anda juga bisa mengetik `radar` langsung pada prompt pertama Wizard interaktif.
+
+### 4. Pilihan Flag Lengkap
 ```text
 Options:
   -s, --symbol TEXT               Simbol koin (misal: SOL, BTC, BTCIDR, SOL/IDR, SOLUSDT).
@@ -297,8 +313,10 @@ Options:
                                   Profil risiko akumulasi (default: moderate).
   -p, --proxy TEXT                URL proxy HTTP/HTTPS/SOCKS5 (misal: http://127.0.0.1:7890).
   -o, --output-dir PATH           Direktori penyimpanan berkas prompt (default: ./output).
-  --stdout                        Cetak seluruh isi teks prompt langsung ke terminal (ideal untuk Google Colab/headless).
+  --stdout                        Cetak seluruh isi teks prompt langsung ke terminal (advisor dialihkan ke stderr).
   --no-clipboard                  Jangan menyalin prompt ke clipboard secara otomatis (gunakan di Colab/headless).
+  -t, --timing TEXT               Cek jadwal timing siklus AQCW multi-koin (misal: BTC,ETH,SOL,SUI).
+  --radar                         Shortcut memindai watchlist SPOT_PROMPT_WATCHLIST di .env (default: BTC,ETH,SOL).
   -h, --help                      Tampilkan bantuan.
 ```
 

@@ -8,7 +8,7 @@ import jinja2
 import pyperclip
 
 from spot_prompt.analyzer import RawFactsAnalyzer, resolve_execution_guardrails
-from spot_prompt.data_client import MarketDataClient
+from spot_prompt.data_client import MarketContext, MarketDataClient
 from spot_prompt.models import (
     ExecutionConfig,
     IndicatorFacts,
@@ -45,6 +45,7 @@ class PipelineOptions:
     copy_clipboard: bool = True
     on_fallback: Optional[Callable[[str, str, Optional[Any]], None]] = None
     snapshot_time: Optional[datetime] = None
+    preloaded_context: Optional[MarketContext] = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,20 @@ class PromptPipeline:
         except Exception:
             return False
 
+    def prefetch_context(
+        self,
+        raw_symbol: str,
+        options: Optional[PipelineOptions] = None,
+    ) -> MarketContext:
+        """Menarik MarketContext lebih awal (misal untuk Wizard Timing Advisor) tanpa memicu fetch ganda."""
+        opts = options or PipelineOptions()
+        client = self.data_client or MarketDataClient(
+            proxy=opts.proxy,
+            on_fallback=opts.on_fallback,
+        )
+        global_symbol, _, _ = resolve_pair_and_currency(raw_symbol)
+        return client.fetch_context(global_symbol)
+
     def execute(
         self,
         config: ExecutionConfig,
@@ -137,8 +152,14 @@ class PromptPipeline:
             else:
                 resolved_fx = client.fetch_usdt_idr_rate()
 
-        # 3. Ambil data pasar klines murni dari bursa
-        context = client.fetch_context(global_symbol)
+        # 3. Ambil data pasar klines murni dari bursa (gunakan preloaded_context jika simbol cocok)
+        if (
+            isinstance(opts.preloaded_context, MarketContext)
+            and opts.preloaded_context.symbol.upper() == global_symbol.upper()
+        ):
+            context = opts.preloaded_context
+        else:
+            context = client.fetch_context(global_symbol)
 
         # 4. Analisis indikator fakta dan sematkan stempel waktu snapshot (UTC & WIB)
         snapshot_utc = _resolve_snapshot_utc(opts.snapshot_time)

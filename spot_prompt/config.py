@@ -46,3 +46,8 @@ RISK_MODES = ["conservative", "moderate", "aggressive"]
 DEFAULT_MODE = "moderate"
 DEFAULT_CURRENCY = "USDT"
 SUPPORTED_CURRENCIES = ["USDT", "IDR"]
+
+# Konfigurasi Watchlist & AQCW Timing Advisor
+ENV_WATCHLIST = "SPOT_PROMPT_WATCHLIST"
+DEFAULT_WATCHLIST = ("BTC", "ETH", "SOL")
+AQCW_APPROACHING_DAYS_THRESHOLD = 7

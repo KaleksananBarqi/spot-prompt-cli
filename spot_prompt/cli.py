@@ -23,20 +23,41 @@ _REQUIRED_RUNTIME_PACKAGES: Tuple[Tuple[str, str], ...] = (
     ("numpy", "numpy"),
     ("jinja2", "jinja2"),
     ("pyperclip", "pyperclip"),
+    ("dotenv", "python-dotenv"),
 )
 
 _STARTUP_IMPORT_ERROR: Optional[str] = None
 try:
     import click
+    from spot_prompt.cycle_advisor import (
+        CycleTimingAssessment,
+        assess_market_context,
+        evaluate_cycle_timing,
+        format_cycle_assessment_lines,
+        format_cycle_cli_summary,
+        format_radar_table,
+        resolve_watchlist,
+        scan_timing_radar,
+    )
     from spot_prompt.data_client import (
         FALLBACK_REASON_BLOCKED,
         FALLBACK_REASON_SHORT_CIRCUIT,
         DataFetchError,
+        MarketContext,
         ProviderConnectionError,
     )
     from spot_prompt.pipeline import PipelineOptions, PromptPipeline
 except ImportError as exc:
     click = None  # type: ignore[assignment]
+    CycleTimingAssessment = None  # type: ignore[assignment,misc]
+    assess_market_context = None  # type: ignore[assignment]
+    evaluate_cycle_timing = None  # type: ignore[assignment]
+    format_cycle_assessment_lines = None  # type: ignore[assignment]
+    format_cycle_cli_summary = None  # type: ignore[assignment]
+    format_radar_table = None  # type: ignore[assignment]
+    resolve_watchlist = None  # type: ignore[assignment]
+    scan_timing_radar = None  # type: ignore[assignment]
+    MarketContext = None  # type: ignore[assignment,misc]
     PromptPipeline = None  # type: ignore[assignment,misc]
     PipelineOptions = None  # type: ignore[assignment,misc]
     DataFetchError = Exception  # type: ignore[assignment,misc]
@@ -114,12 +135,69 @@ def make_fallback_logger(symbol_name: str) -> Callable[[str, str, Optional[Any]]
     return on_fallback_provider
 
 
-def run_interactive_prompts() -> ExecutionConfig:
+def _print_cycle_assessment(assessment: "CycleTimingAssessment", *, as_stderr: bool = False) -> None:
+    """Mencetak ringkasan saran timing AQCW ke terminal atau stderr (saat --stdout aktif)."""
+    if click is None:
+        return
+    if as_stderr:
+        click.echo(format_cycle_cli_summary(assessment), err=True)
+        return
+    click.echo("")
+    for line_text, fg_color, is_bold in format_cycle_assessment_lines(assessment):
+        click.echo(click.style(line_text, fg=fg_color, bold=is_bold))
+    click.echo("")
+
+
+def _run_radar_mode(raw_timing: Optional[str], proxy: Optional[str]) -> None:
+    """Menjalankan Multi-Coin Timing Radar dan mencetak tabel jadwal prioritas menabung."""
+    symbols = resolve_watchlist(raw_timing)
+    click.echo(
+        f"\n📡 Memindai AQCW Cycle-Low Timing Radar untuk: {click.style(', '.join(symbols), bold=True, fg='cyan')}"
+    )
+    click.echo("  ⏳ Mengambil data OHLC tertutup & mengkalibrasi kuantil DCL/WCL...\n")
+    rows = scan_timing_radar(symbols, proxy=proxy)
+    click.echo(format_radar_table(rows))
+    click.echo("\n💡 Catatan: Peringkat teratas (IDEAL) adalah prioritas pantau; tetap konfirmasi diskon harga (time alone does not create a low).\n")
+
+
+def run_interactive_prompts(
+    pipeline: Optional["PromptPipeline"] = None,
+    proxy: Optional[str] = None,
+) -> Tuple[Optional[ExecutionConfig], Optional["MarketContext"]]:
     """Menjalankan wizard interaktif jika CLI dijalankan tanpa argumen."""
     click.echo("\n🎯 === Spot DCA Prompt Generator (Interactive Mode) ===\n")
 
-    raw_symbol = click.prompt("Masukkan simbol koin (contoh: SOL, BTC, BTCIDR, ETH, SUI)", type=str)
-    _, _, auto_curr = resolve_pair_and_currency(raw_symbol)
+    raw_symbol = click.prompt(
+        "Masukkan simbol koin (contoh: SOL, BTC, BTCIDR, ETH, SUI — atau ketik 'radar' untuk cek jadwal multi-koin)",
+        type=str,
+    ).strip()
+
+    if raw_symbol.lower() == "radar":
+        default_list = ",".join(resolve_watchlist())
+        radar_input = click.prompt(
+            "Masukkan daftar koin radar (pisah koma)",
+            default=default_list,
+            show_default=True,
+        )
+        _run_radar_mode(radar_input, proxy=proxy)
+        return None, None
+
+    _, base_sym, auto_curr = resolve_pair_and_currency(raw_symbol)
+
+    preloaded_context: Optional["MarketContext"] = None
+    if pipeline is not None:
+        click.echo(f"  ⏳ Memeriksa jadwal siklus AQCW (DCL & WCL) untuk {click.style(base_sym, bold=True, fg='cyan')}...")
+        prefetched = pipeline.prefetch_context(
+            raw_symbol,
+            options=PipelineOptions(
+                proxy=proxy,
+                on_fallback=make_fallback_logger(raw_symbol),
+            ),
+        )
+        if MarketContext is not None and isinstance(prefetched, MarketContext):
+            preloaded_context = prefetched
+            assessment = assess_market_context(base_sym, prefetched)
+            _print_cycle_assessment(assessment, as_stderr=False)
 
     currency = click.prompt(
         "Pilih mata uang budget",
@@ -149,11 +227,14 @@ def run_interactive_prompts() -> ExecutionConfig:
         show_default=True,
     )
 
-    return ExecutionConfig(
-        symbol=raw_symbol,
-        budget=budget,
-        currency=currency,
-        mode=mode.lower(),
+    return (
+        ExecutionConfig(
+            symbol=raw_symbol,
+            budget=budget,
+            currency=currency,
+            mode=mode.lower(),
+        ),
+        preloaded_context,
     )
 
 
@@ -167,11 +248,22 @@ def _execute_cli(
     output_dir: str,
     stdout: bool,
     no_clipboard: bool,
+    timing: Optional[str] = None,
+    radar: bool = False,
 ) -> None:
-    """Menjalankan alur eksekusi CLI utama menggunakan PromptPipeline."""
+    """Menjalankan alur eksekusi CLI utama menggunakan PromptPipeline atau Timing Radar."""
     try:
+        if radar or timing is not None:
+            _run_radar_mode(timing, proxy=proxy)
+            return
+
+        pipeline = PromptPipeline()
+        preloaded_context: Optional["MarketContext"] = None
+
         if symbol is None:
-            config = run_interactive_prompts()
+            config, preloaded_context = run_interactive_prompts(pipeline=pipeline, proxy=proxy)
+            if config is None:
+                return
             if fx_rate is not None:
                 config.fx_rate = fx_rate
         else:
@@ -184,16 +276,18 @@ def _execute_cli(
                 fx_rate=fx_rate,
             )
 
+        advisor_already_shown = preloaded_context is not None
+
         click.echo(f"\n🚀 Memproses analisis Spot DCA untuk: {click.style(config.symbol, bold=True, fg='cyan')}")
         click.echo("  ⏳ Mengambil data pasar dan mengalkulasi fakta teknikal...")
 
-        pipeline = PromptPipeline()
         options = PipelineOptions(
             proxy=proxy,
             output_dir=output_dir,
             save_to_disk=True,
             copy_clipboard=not no_clipboard,
             on_fallback=make_fallback_logger(config.symbol),
+            preloaded_context=preloaded_context,
         )
 
         result = pipeline.execute(config, options=options)
@@ -202,6 +296,14 @@ def _execute_cli(
         if result.facts and result.facts.currency == "IDR" and result.facts.fx_rate:
             rate_int = int(round(result.facts.fx_rate))
             click.echo(f"  💵 Kurs acuan USDT/IDR: {click.style(f'Rp {rate_int:,}'.replace(',', '.'), fg='green', bold=True)}")
+
+        if result.facts and result.facts.cycle_timing is not None and (not advisor_already_shown or stdout):
+            assessment = evaluate_cycle_timing(
+                result.symbol,
+                result.facts.cycle_timing,
+                btc_macro_cycle_timing=result.facts.btc_macro_cycle_timing,
+            )
+            _print_cycle_assessment(assessment, as_stderr=stdout)
 
         if result.saved_filepath:
             click.echo(f"  ✅ Prompt berhasil disimpan ke: {click.style(result.saved_filepath, fg='green')}")
@@ -287,6 +389,18 @@ else:
         default=False,
         help="Jangan menyalin prompt ke clipboard sistem secara otomatis (gunakan di Colab/headless).",
     )
+    @click.option(
+        "-t", "--timing",
+        type=str,
+        default=None,
+        help="Cek jadwal timing siklus AQCW multi-koin (misal: BTC,ETH,SOL,SUI).",
+    )
+    @click.option(
+        "--radar",
+        is_flag=True,
+        default=False,
+        help="Shortcut memindai jadwal timing watchlist SPOT_PROMPT_WATCHLIST di .env (default: BTC,ETH,SOL).",
+    )
     def main(
         symbol: Optional[str],
         budget: Optional[str],
@@ -297,6 +411,8 @@ else:
         output_dir: str,
         stdout: bool,
         no_clipboard: bool,
+        timing: Optional[str],
+        radar: bool,
     ) -> None:
         """Spot DCA Prompt Generator (Zero-Auth single-paste) untuk LLM hilir.
 
@@ -318,6 +434,8 @@ else:
             output_dir=output_dir,
             stdout=stdout,
             no_clipboard=no_clipboard,
+            timing=timing,
+            radar=radar,
         )
 
 

@@ -198,6 +198,8 @@ class CycleWindowFacts:
     high_conf_start_date: Optional[str] = None
     high_conf_end_date: Optional[str] = None
     phase: Optional[str] = None  # "PRE-WINDOW", "IN-WINDOW", atau "OVERDUE"
+    days_to_primary_start: Optional[int] = None
+    days_to_primary_end: Optional[int] = None
 
 
 @dataclass
@@ -205,6 +207,16 @@ class CycleTimingFacts:
     """Kumpulan fakta kalibrasi jendela siklus DCL dan WCL untuk satu aset."""
     dcl: CycleWindowFacts
     wcl: CycleWindowFacts
+
+    @property
+    def is_double_confluence(self) -> bool:
+        """Mengembalikan True apabila DCL dan WCL sama-sama berada pada fase IN-WINDOW."""
+        return bool(
+            self.dcl.available
+            and self.wcl.available
+            and self.dcl.phase == "IN-WINDOW"
+            and self.wcl.phase == "IN-WINDOW"
+        )
 
 
 @dataclass

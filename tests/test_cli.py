@@ -333,3 +333,213 @@ def test_cli_entrypoint_handles_missing_dependency_at_startup_without_traceback(
     assert "Python >= 3.10" in combined
 
 
+def test_cli_timing_and_radar_flags(monkeypatch, tmp_path):
+    """CLI mendukung flag -t/--timing dan --radar dengan watchlist .env tanpa memanggil pipeline."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SPOT_PROMPT_WATCHLIST", "BTC,SOL")
+
+    from spot_prompt.cycle_advisor import CycleTimingAssessment, RadarRow
+
+    sample_rows = [
+        RadarRow(
+            symbol="BTC",
+            source_exchange="Binance Spot",
+            assessment=CycleTimingAssessment(
+                symbol="BTC",
+                level="IDEAL",
+                is_double_confluence=True,
+                using_btc_proxy=False,
+                headline="BTC: Double Confluence DCL + WCL",
+                detail="Detail BTC",
+                next_ideal_hint="Sisa 5 hari",
+                days_to_window=0,
+                dcl_phase="IN-WINDOW",
+                wcl_phase="IN-WINDOW",
+                dcl_window_str="2026-12-01 s/d 2026-12-20",
+                wcl_window_str="2026-11-30 s/d 2027-01-11",
+            ),
+        )
+    ]
+
+    runner = CliRunner()
+    with patch("spot_prompt.cli.scan_timing_radar", return_value=sample_rows) as mock_scan:
+        res_t = runner.invoke(main, ["-t", "BTC,ETH"])
+        assert res_t.exit_code == 0
+        mock_scan.assert_called_once_with(["BTC", "ETH"], proxy=None)
+        assert "IDEAL (2x)" in res_t.output
+
+    with patch("spot_prompt.cli.scan_timing_radar", return_value=sample_rows) as mock_scan_radar:
+        res_r = runner.invoke(main, ["--radar"])
+        assert res_r.exit_code == 0
+        mock_scan_radar.assert_called_once_with(["BTC", "SOL"], proxy=None)
+        assert "BTC" in res_r.output
+
+    with patch("spot_prompt.cli.scan_timing_radar", return_value=sample_rows) as mock_scan_wiz:
+        res_w = runner.invoke(main, input="radar\nBTC,SOL\n")
+        assert res_w.exit_code == 0
+        mock_scan_wiz.assert_called_once_with(["BTC", "SOL"], proxy=None)
+        assert "IDEAL (2x)" in res_w.output
+
+
+def test_cli_stdout_directs_advisor_to_stderr():
+    """Saat --stdout aktif, kotak advisor dicetak ke stderr agar stdout tetap bersih berisi prompt."""
+    from spot_prompt.models import CycleTimingFacts, CycleWindowFacts, IndicatorFacts, PriceRange30D
+
+    runner = CliRunner()
+    dcl = CycleWindowFacts(
+        timeframe="DCL",
+        unit="hari",
+        available=True,
+        completed_cycles=10,
+        lookback_cycles_used=10,
+        current_age=20,
+        primary_start_date="2026-12-25",
+        primary_end_date="2027-01-10",
+        phase="PRE-WINDOW",
+        days_to_primary_start=20,
+        days_to_primary_end=36,
+    )
+    wcl = CycleWindowFacts(timeframe="WCL", unit="minggu", available=False, unavailable_reason="Baru 4 dari minimal 8 siklus selesai")
+    facts = IndicatorFacts(
+        symbol="SOLUSDT",
+        current_price=150.0,
+        price_range_30d=PriceRange30D(low=120.0, high=180.0, percentile=50.0),
+        cycle_timing=CycleTimingFacts(dcl=dcl, wcl=wcl),
+    )
+
+    with patch("spot_prompt.cli.PromptPipeline") as mock_pipeline_cls:
+        mock_instance = MagicMock()
+        mock_pipeline_cls.return_value = mock_instance
+        mock_instance.execute.return_value = PromptResult(
+            symbol="SOLUSDT",
+            rendered_prompt="MARKDOWN PROMPT BERSIH",
+            saved_filepath=None,
+            copied_to_clipboard=False,
+            source_exchange="Binance Spot",
+            facts=facts,
+        )
+
+        res = runner.invoke(main, ["-s", "SOL", "--no-clipboard", "--stdout"])
+        assert res.exit_code == 0
+        assert "MARKDOWN PROMPT BERSIH" in res.stdout
+        assert "[SOFT WARNING AQCW]" not in res.stdout
+        assert "[SOFT WARNING AQCW]" in res.stderr
+
+
+def test_cli_wizard_shows_advisor_before_budget_and_reuses_context():
+    """Wizard menampilkan advisor setelah input Simbol dan meneruskan preloaded_context ke execute()."""
+    import pandas as pd
+    from spot_prompt.data_client import MarketContext
+
+    from spot_prompt.models import CycleTimingFacts, CycleWindowFacts, IndicatorFacts, PriceRange30D
+
+    dates_d = pd.date_range("2023-01-01", periods=600, freq="1D", tz="UTC")
+    df_d = pd.DataFrame(
+        {
+            "timestamp": (dates_d.astype("int64") // 10**6),
+            "open": 100.0,
+            "high": 105.0,
+            "low": 95.0,
+            "close": 100.0,
+            "volume": 1000.0,
+        }
+    )
+    dates_w = pd.date_range("2023-01-02", periods=90, freq="7D", tz="UTC")
+    df_w = pd.DataFrame(
+        {
+            "timestamp": (dates_w.astype("int64") // 10**6),
+            "open": 100.0,
+            "high": 105.0,
+            "low": 95.0,
+            "close": 100.0,
+            "volume": 5000.0,
+        }
+    )
+    ctx = MarketContext(
+        symbol="BTCUSDT",
+        df_daily=df_d,
+        df_weekly=df_w,
+        source_exchange="Binance Spot",
+        fear_greed_score=50,
+        fear_greed_text="Neutral",
+    )
+    facts_with_cycle = IndicatorFacts(
+        symbol="BTCUSDT",
+        current_price=100.0,
+        price_range_30d=PriceRange30D(low=95.0, high=105.0, percentile=50.0),
+        cycle_timing=CycleTimingFacts(
+            dcl=CycleWindowFacts(timeframe="DCL", unit="hari", available=False, unavailable_reason="Baru 0 dari minimal 8 siklus selesai"),
+            wcl=CycleWindowFacts(timeframe="WCL", unit="minggu", available=False, unavailable_reason="Baru 0 dari minimal 8 siklus selesai"),
+        ),
+    )
+
+    runner = CliRunner()
+    with patch("spot_prompt.cli.PromptPipeline") as mock_pipeline_cls:
+        mock_instance = MagicMock()
+        mock_pipeline_cls.return_value = mock_instance
+        mock_instance.prefetch_context.return_value = ctx
+        mock_instance.execute.return_value = PromptResult(
+            symbol="BTCUSDT",
+            rendered_prompt="PROMPT BTC",
+            saved_filepath="output/btc.md",
+            copied_to_clipboard=False,
+            source_exchange="Binance Spot",
+            facts=facts_with_cycle,
+        )
+
+        res = runner.invoke(main, input="BTC\nUSDT\n500\nmoderate\n")
+        assert res.exit_code == 0
+        mock_instance.prefetch_context.assert_called_once()
+        _, exec_kwargs = mock_instance.execute.call_args
+        assert exec_kwargs["options"].preloaded_context is ctx
+        # Pastikan kotak advisor tampil tepat 1 kali dan muncul sebelum prompt budget
+        assert res.output.count("AQCW]") == 1
+        advisor_pos = res.output.find("[INFO AQCW]")
+        budget_pos = res.output.find("Pilih mata uang budget")
+        assert advisor_pos != -1 and budget_pos != -1 and advisor_pos < budget_pos
+
+
+def test_pipeline_ignores_mismatched_preloaded_context():
+    """PromptPipeline.execute mengabaikan preloaded_context yang simbolnya tidak cocok dengan target."""
+    import pandas as pd
+    from spot_prompt.data_client import MarketContext, MarketDataClient
+    from spot_prompt.models import ExecutionConfig
+    from spot_prompt.pipeline import PromptPipeline
+
+    dates_d = pd.date_range("2024-01-01", periods=60, freq="1D", tz="UTC")
+    df_d = pd.DataFrame(
+        {"timestamp": (dates_d.astype("int64") // 10**6), "open": 100.0, "high": 105.0, "low": 95.0, "close": 100.0, "volume": 1000.0}
+    )
+    dates_w = pd.date_range("2024-01-01", periods=10, freq="7D", tz="UTC")
+    df_w = pd.DataFrame(
+        {"timestamp": (dates_w.astype("int64") // 10**6), "open": 100.0, "high": 105.0, "low": 95.0, "close": 100.0, "volume": 5000.0}
+    )
+    wrong_ctx = MarketContext(
+        symbol="ETHUSDT",
+        df_daily=df_d,
+        df_weekly=df_w,
+        source_exchange="Binance Spot",
+        fear_greed_score=50,
+        fear_greed_text="Neutral",
+    )
+    right_ctx = MarketContext(
+        symbol="SOLUSDT",
+        df_daily=df_d,
+        df_weekly=df_w,
+        source_exchange="MEXC Spot",
+        fear_greed_score=50,
+        fear_greed_text="Neutral",
+    )
+
+    mock_client = MagicMock(spec=MarketDataClient)
+    mock_client.fetch_context.return_value = right_ctx
+    pipeline = PromptPipeline(data_client=mock_client)
+    res = pipeline.execute(
+        ExecutionConfig(symbol="SOLUSDT", mode="moderate"),
+        options=PipelineOptions(save_to_disk=False, copy_clipboard=False, preloaded_context=wrong_ctx),
+    )
+    mock_client.fetch_context.assert_called_once_with("SOLUSDT")
+    assert res.source_exchange == "MEXC Spot"
+
+
+

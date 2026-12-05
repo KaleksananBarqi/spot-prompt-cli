@@ -3,7 +3,7 @@
 {%- endmacro %}
 {% macro render_cycle_window(cw) -%}
 {% if cw and cw.available %}
-  * {{ cw.timeframe }} ({{ cw.lookback_cycles_used }} dari {{ cw.completed_cycles }} siklus selesai): Anchor Low {{ cw.last_anchor_low_date }} (Konfirmasi {{ cw.last_anchor_conf_date }}) | Umur Siklus: {{ cw.current_age }} {{ cw.unit }} | Fase: [{{ cw.phase }}]
+  * {{ cw.timeframe }} ({{ cw.lookback_cycles_used }} dari {{ cw.completed_cycles }} siklus selesai): Anchor Low {{ cw.last_anchor_low_date }} (Konfirmasi {{ cw.last_anchor_conf_date }}) | Umur Siklus: {{ cw.current_age }} {{ cw.unit }} | Fase: [{{ cw.phase }}]{% if cw.phase == 'PRE-WINDOW' and cw.days_to_primary_start is not none %} | Sisa menuju buka jendela: {{ cw.days_to_primary_start }} hari{% elif cw.phase == 'IN-WINDOW' and cw.days_to_primary_end is not none %} | Sisa hingga batas 90th: {{ cw.days_to_primary_end }} hari{% elif cw.phase == 'OVERDUE' and cw.days_to_primary_end is not none %} | Lewat batas 90th: +{{ -cw.days_to_primary_end }} hari{% endif %}
     - Jendela Primer (10th–90th): {{ cw.primary_start_date }} s/d {{ cw.primary_end_date }} (+{{ cw.primary_start_offset }} s/d +{{ cw.primary_end_offset }} {{ cw.unit }})
     - Jendela High-Confidence (5th–95th): {{ cw.high_conf_start_date }} s/d {{ cw.high_conf_end_date }} (+{{ cw.high_conf_start_offset }} s/d +{{ cw.high_conf_end_offset }} {{ cw.unit }})
 {% elif cw %}
@@ -11,6 +11,9 @@
 {% else %}
   * Data siklus tidak tersedia
 {% endif %}
+{%- endmacro %}
+{% macro render_double_confluence(ct) -%}
+{% if ct and ct.dcl.available and ct.wcl.available %}{{ 'Ya' if ct.is_double_confluence else 'Tidak' }}{% else %}N/A{% endif %}
 {%- endmacro %}
 Role: Kamu adalah Quantitative Crypto Spot Analyst & Portfolio Manager yang berspesialisasi dalam strategi akumulasi jangka panjang (Smart DCA / Spot Accumulation).
 Tugas: Evaluasi metrik objektif dari koin berikut untuk merumuskan rencana eksekusi DCA bulanan yang presisi, bebas bias, dan mematuhi batas kuantitatif bursa.
@@ -139,6 +142,8 @@ INFORMASI EKSEKUSI & PROFIL RISIKO
   {% endif %}
 {% endif %}
 - Adaptive Quantile-Calibrated Cycle Window (AQCW — Closed-Candle Baseline):
+  * Catatan Metodologi: AQCW mengkalibrasi jendela waktu siklus berbasis kuantil empiris bergulir dari 8–20 siklus selesai terakhir (10th–90th = target 80% coverage; 5th–95th = target 90% coverage) — berfungsi sebagai jendela pemantauan, bukan prediksi tanggal bottom presisi.
+  * Double Confluence (DCL & WCL sama-sama IN-WINDOW): {{ render_double_confluence(facts.cycle_timing) }}
 {% if facts.cycle_timing %}
 {{ render_cycle_window(facts.cycle_timing.dcl) }}
 {{ render_cycle_window(facts.cycle_timing.wcl) }}
@@ -149,6 +154,7 @@ INFORMASI EKSEKUSI & PROFIL RISIKO
 {% if not facts.is_btc %}
 - BTC Macro Cycle Benchmark (AQCW — Acuan Siklus Induk Bitcoin):
 {% if facts.btc_macro_cycle_timing %}
+  * Double Confluence BTC (DCL & WCL sama-sama IN-WINDOW): {{ render_double_confluence(facts.btc_macro_cycle_timing) }}
 {{ render_cycle_window(facts.btc_macro_cycle_timing.dcl) }}
 {{ render_cycle_window(facts.btc_macro_cycle_timing.wcl) }}
 {% else %}

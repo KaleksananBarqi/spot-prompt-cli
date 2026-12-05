@@ -12,6 +12,7 @@ from spot_prompt.analyzer import (
     RawFactsAnalyzer,
     _detect_confirmed_cycles,
     calculate_aqcw_window,
+    calculate_cycle_timing,
 )
 from spot_prompt.data_client import MarketContext, MarketDataClient
 from spot_prompt.models import ExecutionConfig
@@ -88,6 +89,8 @@ def test_dcl_aqcw_periodic_cycles_quantiles_and_phases():
     assert res_pre.completed_cycles == len(cycle_lengths)
     assert res_pre.lookback_cycles_used == len(cycle_lengths)
     assert res_pre.phase == "PRE-WINDOW"
+    assert res_pre.days_to_primary_start is not None and res_pre.days_to_primary_start > 0
+    assert res_pre.days_to_primary_end is not None and res_pre.days_to_primary_end >= res_pre.days_to_primary_start
     assert res_pre.high_conf_start_offset <= res_pre.primary_start_offset
     assert res_pre.primary_start_offset <= res_pre.primary_end_offset
     assert res_pre.primary_end_offset <= res_pre.high_conf_end_offset
@@ -96,11 +99,22 @@ def test_dcl_aqcw_periodic_cycles_quantiles_and_phases():
     res_in = calculate_aqcw_window(df_in, "DCL")
     assert res_in.available is True
     assert res_in.phase == "IN-WINDOW"
+    assert res_in.days_to_primary_start == 0
+    assert res_in.days_to_primary_end is not None and res_in.days_to_primary_end >= 0
 
     df_over = _make_periodic_ohlc("2023-01-01", 1, cycle_lengths, tail_bars=90)
     res_over = calculate_aqcw_window(df_over, "DCL")
     assert res_over.available is True
     assert res_over.phase == "OVERDUE"
+    assert res_over.days_to_primary_start == 0
+    assert res_over.days_to_primary_end is not None and res_over.days_to_primary_end < 0
+
+    # Uji is_double_confluence == True dari calculate_cycle_timing (DCL IN-WINDOW + WCL IN-WINDOW)
+    df_w_in = _make_periodic_ohlc("2015-01-05", 7, [28, 30, 29, 31, 30, 27, 32, 29, 30], tail_bars=29)
+    ct_dc = calculate_cycle_timing(df_in, df_w_in)
+    assert ct_dc.dcl.phase == "IN-WINDOW"
+    assert ct_dc.wcl.phase == "IN-WINDOW"
+    assert ct_dc.is_double_confluence is True
 
 
 def test_dcl_causal_no_lookahead_and_right_neighborhood_delay():
@@ -267,11 +281,38 @@ def test_hybrid_altcoin_prompt_renders_aqcw_btc_benchmark_and_partial_degradatio
 
     assert res.facts is not None
     assert res.facts.cycle_timing.dcl.available is False
+    assert res.facts.cycle_timing.is_double_confluence is False
     assert res.facts.btc_macro_cycle_timing.dcl.available is True
     assert res.facts.btc_macro_cycle_timing.wcl.available is True
+    assert res.facts.btc_macro_cycle_timing.dcl.days_to_primary_start is not None
+    assert res.facts.btc_macro_cycle_timing.dcl.days_to_primary_end is not None
 
     prompt = res.rendered_prompt
     assert "Adaptive Quantile-Calibrated Cycle Window (AQCW — Closed-Candle Baseline)" in prompt
+    assert "AQCW mengkalibrasi jendela waktu siklus berbasis kuantil empiris bergulir" in prompt
+    assert "Double Confluence (DCL & WCL sama-sama IN-WINDOW): N/A" in prompt
+    assert "Double Confluence BTC (DCL & WCL sama-sama IN-WINDOW):" in prompt
+    assert "[SOFT WARNING" not in prompt
+
+    # Uji tampilan fase OVERDUE pada template prompt BTC
+    df_btc_over = _make_periodic_ohlc("2022-01-01", 1, [55, 60, 58, 62, 57, 61, 59, 60, 58], tail_bars=90, base_price=60000.0)
+    btc_over_ctx = MarketContext(
+        symbol="BTCUSDT",
+        df_daily=df_btc_over,
+        df_weekly=df_btc_weekly,
+        source_exchange="Binance Spot",
+        fear_greed_score=40,
+        fear_greed_text="Fear",
+        btc_perf_30d=-5.0,
+        btc_perf_90d=10.0,
+    )
+    mock_btc_client = MagicMock(spec=MarketDataClient)
+    mock_btc_client.fetch_context.return_value = btc_over_ctx
+    res_over_prompt = PromptPipeline(data_client=mock_btc_client).execute(
+        ExecutionConfig(symbol="BTCUSDT", budget=300.0, mode="moderate"),
+        options=PipelineOptions(save_to_disk=False, copy_clipboard=False),
+    )
+    assert "Lewat batas 90th: +" in res_over_prompt.rendered_prompt
     assert "BTC Macro Cycle Benchmark (AQCW — Acuan Siklus Induk Bitcoin)" in prompt
     assert "Jendela Primer (10th–90th)" in prompt
     assert "Jendela High-Confidence (5th–95th)" in prompt

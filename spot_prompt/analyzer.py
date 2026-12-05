@@ -559,6 +559,9 @@ def calculate_aqcw_window(df_closed: pd.DataFrame, timeframe: str) -> CycleWindo
     else:
         phase = "OVERDUE"
 
+    days_to_start = int(max(0, np.ceil((primary_start_dt - latest_closed_dt).total_seconds() / 86400.0)))
+    days_to_end = int(np.floor((primary_end_dt - latest_closed_dt).total_seconds() / 86400.0))
+
     return CycleWindowFacts(
         timeframe=params.timeframe,
         unit=params.unit,
@@ -577,7 +580,18 @@ def calculate_aqcw_window(df_closed: pd.DataFrame, timeframe: str) -> CycleWindo
         high_conf_start_date=high_conf_start_dt.strftime("%Y-%m-%d"),
         high_conf_end_date=high_conf_end_dt.strftime("%Y-%m-%d"),
         phase=phase,
+        days_to_primary_start=days_to_start,
+        days_to_primary_end=days_to_end,
     )
+
+
+def _slice_closed_candles(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    """Mengisolasi deret candle yang sudah resmi tertutup sesuai Closed-Candle Baseline."""
+    if df is None or len(df) == 0:
+        return pd.DataFrame()
+    if len(df) > 1:
+        return df.iloc[:-1].copy()
+    return df.copy()
 
 
 def calculate_cycle_timing(
@@ -593,6 +607,34 @@ def calculate_cycle_timing(
 
 class RawFactsAnalyzer:
     """Modul mendalam untuk ekstraksi fakta kuantitatif valuasi dan momentum Spot DCA."""
+
+    @classmethod
+    def extract_cycle_timing_from_raw(
+        cls,
+        df_daily: Optional[pd.DataFrame],
+        df_weekly: Optional[pd.DataFrame],
+    ) -> CycleTimingFacts:
+        """Mengekstrak fakta AQCW DCL & WCL dari DataFrame mentah dengan isolasi closed-candle."""
+        return calculate_cycle_timing(
+            _slice_closed_candles(df_daily),
+            _slice_closed_candles(df_weekly),
+        )
+
+    @classmethod
+    def extract_cycle_timing_from_context(
+        cls,
+        context: MarketContext,
+    ) -> Tuple[CycleTimingFacts, Optional[CycleTimingFacts]]:
+        """Mengekstrak fakta siklus aset target dan BTC Macro Cycle Benchmark dari MarketContext."""
+        asset_timing = cls.extract_cycle_timing_from_raw(context.df_daily, context.df_weekly)
+        btc_macro: Optional[CycleTimingFacts] = None
+        if not is_btc_symbol(context.symbol) and (
+            context.df_btc_daily is not None or context.df_btc_weekly is not None
+        ):
+            btc_macro = cls.extract_cycle_timing_from_raw(
+                context.df_btc_daily, context.df_btc_weekly
+            )
+        return asset_timing, btc_macro
 
     @classmethod
     def analyze_context(
@@ -643,8 +685,8 @@ class RawFactsAnalyzer:
         current_price = float(df_daily["close"].iloc[-1])
         price_range_30 = _calculate_price_range_30d(df_daily)
 
-        df_daily_closed = df_daily.iloc[:-1].copy() if len(df_daily) > 1 else df_daily.copy()
-        df_weekly_closed = df_weekly.iloc[:-1].copy() if len(df_weekly) > 1 else df_weekly.copy()
+        df_daily_closed = _slice_closed_candles(df_daily)
+        df_weekly_closed = _slice_closed_candles(df_weekly)
 
         # 1. Moving Averages Harian
         sma_200d_series = _calculate_sma(df_daily_closed["close"], SMA_200D_WINDOW)
@@ -717,17 +759,9 @@ class RawFactsAnalyzer:
 
         btc_macro_cycle_timing: Optional[CycleTimingFacts] = None
         if not is_btc and (df_btc_daily is not None or df_btc_weekly is not None):
-            btc_daily_closed = (
-                df_btc_daily.iloc[:-1].copy()
-                if df_btc_daily is not None and len(df_btc_daily) > 1
-                else (df_btc_daily.copy() if df_btc_daily is not None else pd.DataFrame())
+            btc_macro_cycle_timing = cls.extract_cycle_timing_from_raw(
+                df_btc_daily, df_btc_weekly
             )
-            btc_weekly_closed = (
-                df_btc_weekly.iloc[:-1].copy()
-                if df_btc_weekly is not None and len(df_btc_weekly) > 1
-                else (df_btc_weekly.copy() if df_btc_weekly is not None else pd.DataFrame())
-            )
-            btc_macro_cycle_timing = calculate_cycle_timing(btc_daily_closed, btc_weekly_closed)
 
         resolved_min_notional = min_notional if min_notional is not None else (
             MIN_NOTIONAL_IDR if currency.upper() == "IDR" else MIN_NOTIONAL_USDT
